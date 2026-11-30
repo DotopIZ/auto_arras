@@ -56,10 +56,9 @@ def export(exported_layers):
                 klass = _prop_str(props, "CLASS")
                 size = _prop_str(props, "SIZE")
                 tier = _prop_str(props, "TIER")
-                if _prop_str(props, "CHANGE TYPE") == '0':
-                    ret.append(f"polygon {pos[0]} {pos[1]} {klass} {size} {tier}")
-                else:
-                    ret.append(f"polygon_type {pos[0]} {pos[1]} {klass} {size} {tier}")
+                ch = _prop_str(props, "CHANGE TYPE")
+                p = not int(ch)
+                ret.append(f"ppolygon place {p} y {pos[1]} class {klass} size {size} tier {tier}")
 
             if props.get("TEAM") == '1':
                 ret.append("team")

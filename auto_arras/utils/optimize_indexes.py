@@ -1,64 +1,77 @@
 """Tool for optimizing clusters of walls into big walls."""
 
-from rich.progress import track
 from ..config import MAX_WALL_SIZE, WTC_TRNSP_PX_ID, WC_TRNSP_PX_ID, WALLS_COLOR_COUNT, WALLS_TYPE_COUNT
 from PIL import Image, ImageChops
-import heapq
 import numpy as np
-from time import sleep
 
 
-def get_squares(img: Image.Image, trnsp: bool = False, color: int | None = None, skip_mask: np.array | None = None, joint: bool = False):
+import heapq
+
+def pick_corner(skip_mask, x, y, s):
+    corners = ((x, y), (x+s-1, y), (x, y+s-1), (x+s-1, y+s-1))
+    for cx, cy in corners:
+        if skip_mask[cy, cx] == 0:
+            return cx, cy
+    return None
+
+
+def get_squares(img, trnsp=False, color=None, skip_mask=None):
     if trnsp:
         img = img.point(lambda i: 1 if i == 20 else 0)
-    img_width, img_height = img.size
-    max_square_size = min(img_width, img_height)
+    W, H = img.size
     if skip_mask is None:
-        skip_mask = np.zeros((img_height, img_width))
-    # adding 1s to size to prevent indexError(lazy shitty fix)
-    square_size_on_pixel = np.zeros((img_height + 1, img_width + 1), dtype=np.uint16)
-    img_loaded = img.load()
-    squares: list[tuple[int, int, int]] = []
-    for y in range(img_height-1, 0, -1):
-        for x in range(img_width-1, 0, -1):
-            pixel = img_loaded[x, y]
-            #print(f'{str(pixel):>3}', end='')
-            if pixel:
-                square_size = min(
-                    square_size_on_pixel[y + 1, x],
-                    square_size_on_pixel[y, x + 1],
-                    square_size_on_pixel[y + 1, x + 1],
-                    MAX_WALL_SIZE - 1,
-                ) + 1
-                square_size_on_pixel[y, x] = square_size
-                squares.append((square_size, x, y))
-        #print('\n', end='')
-    squares.sort(key=lambda i:(max_square_size - i[0], i[1:]))
-    result_squares = []
-    ret = []
-    wall_count = 0
-    first = 1
-    for index, square in enumerate(squares):
-        size, x, y = square
-        if skip_mask[y, x] != True:
-            skip_mask[y:(y + size), x:(x + size)] = 1
-            result_squares.append((square))
-            wall_count += 1
-            if color is None:
-                ret.append(f"wall {x} {y} {(x + size - 1)} {(y + size - 1)}")
-            else:
-                if first == 1:
-                    first = 0
-                    ret.append(f"color_wall {x} {y} {(x + size - 1)} {(y + size - 1)} {color}")
-                else:
-                    ret.append(f"color_wall {x} {y} {(x + size - 1)} {(y + size - 1)}")
-            if joint:
-                ret.append(f"joint {x} {y} -1 -1")
-    #print(square_size_on_pixel, squares, "\nres\n", skip_mask, result_squares)
-    return ret, skip_mask, wall_count
+        skip_mask = np.zeros((H, W), dtype=np.uint8)
+
+    # DP: max side per (x, y) — как раньше
+    sq = np.zeros((H + 1, W + 1), dtype=np.uint16)
+    pix = img.load()
+    for y in range(H - 1, -1, -1):
+        for x in range(W - 1, -1, -1):
+            if pix[x, y]:
+                sq[y, x] = min(sq[y+1, x], sq[y, x+1],
+                               sq[y+1, x+1], MAX_WALL_SIZE - 1) + 1
+
+    # Один кандидат на позицию — максимальный размер
+    heap = []
+    for y in range(H):
+        for x in range(W):
+            s = int(sq[y, x])
+            if s > 0:
+                heap.append((-s * s, s, x, y))   # ключ = -new (изначально max)
+    heapq.heapify(heap)
+
+    result, wall_count, first = [], 0, True
+    while heap:
+        neg_new, s, x, y = heapq.heappop(heap)
+        recorded = -neg_new
+        actual = int((skip_mask[y:y+s, x:x+s] == 0).sum())
+
+        if actual == 0:
+            continue                                  # бесполезен, выкидываем
+        if actual < recorded:
+            heapq.heappush(heap, (-actual, s, x, y))  # ключ устарел, обновляем
+            continue
+
+        corner = pick_corner(skip_mask, x, y, s)
+        if corner is None:
+            continue                                  # все 4 угла грязные — выкидываем, размер не уменьшаем
+        sx, sy = corner
+        ex = 2 * x + s - 1 - sx
+        ey = 2 * y + s - 1 - sy
+        skip_mask[y:y+s, x:x+s] = 1
+        wall_count += 1
+        if color is None:
+            result.append(f"wall {sx} {sy} {ex} {ey}")
+        elif first:
+            first = False
+            result.append(f"color_wall {sx} {sy} {ex} {ey} {color}")
+        else:
+            result.append(f"color_wall {sx} {sy} {ex} {ey}")
+
+    return result, skip_mask, wall_count
 
 
-def color_squares(img: Image.Image, backgr: bool = False, joint: bool = True):
+def color_squares(img: Image.Image, backgr: bool = False):
     ret = []
     wall_count = 0
     img_width, img_height = img.size
@@ -71,21 +84,17 @@ def color_squares(img: Image.Image, backgr: bool = False, joint: bool = True):
         colors[pixel][1] += 1
         colors[pixel][2].putpixel((x, y), 255)
     colors.sort(key=lambda i: (i[1], i[0]))
+
     skip_mask = np.zeros((img_height, img_width), dtype=np.uint8)
     color_img = Image.new('1', img.size)
-    if joint:
-        ret.append("wall -1 -1")
     for color in colors:
-        #print(backgr, color)
         if backgr:
             color_img = ImageChops.logical_or(color[2], color_img)
-            sqcode, ret_skip_mask, wall_countr = get_squares(color_img, color=color[0], skip_mask=skip_mask, joint=joint)
+            sqcode, skip_mask, wall_countr = get_squares(color_img, color=color[0], skip_mask=skip_mask)
         else:
-            sqcode, ret_skip_mask, wall_countr = get_squares(color[2], color=color[0], skip_mask=skip_mask, joint=joint)
+            sqcode, skip_mask, wall_countr = get_squares(color[2], color=color[0], skip_mask=skip_mask)
         wall_count += wall_countr
         ret.extend(sqcode)
-        ret.extend("s")
-        skip_mask = np.logical_or(ret_skip_mask, skip_mask)
     return ret, wall_count
 
 

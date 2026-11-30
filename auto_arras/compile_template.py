@@ -1,0 +1,314 @@
+import typer
+import json
+from pathlib import Path
+from math import pi, sin, cos
+from .config import TANK_FOV, WALLS_COLOR_COUNT, WALLS_TYPE_COUNT, JOINTS_TYPE_COUNT, POLYGON_SIZE_COUNT, POLYGON_TIER_COUNT, POLYGON_TYPE_COUNT, POLYGON_SIZE_MOVE_OFFSET, POLYGON_TIER_MOVE_OFFSET, POLYGON_TYPE_MOVE_OFFSET
+
+
+app = typer.Typer()
+
+cur_joint = 0
+cur_polygon = [0, 0, 0]
+cur_pos = [0, 0]
+wall_size = 60
+type_ch_len = 60
+anchor = [-1, -1]
+
+@app.command()
+def compile(template: typer.FileText, save_path: Path, wwall_size: float = 60, aanchor: tuple[int, int] = (-1, -1)):
+    "Compiles from txt template for auto_arras to json schematic for arras_paste"
+    global wall_size, anchor
+    wall_size = wwall_size
+    anchor = aanchor
+    compiled = compile_template(template)
+    with open(save_path, "w") as f:
+        json.dump(compiled, f, indent=4)
+    print("Done.")
+    
+
+def compile_template(template):
+    res = []
+    for line in template:
+        micro = get_micro_instructions(line)
+        if micro is not None and micro != 'None' and len(micro) > 0:
+            res.extend(micro)
+    return res
+
+
+
+
+# useful commands
+def press(keyCode):
+    return {'action': 'press', 'keyCode': keyCode}
+
+def release(keyCode):
+    return {'action': 'release', 'keyCode': keyCode}
+
+def tap(keyCode):
+    return [
+        press(keyCode),
+        release(keyCode)
+    ]
+
+def move(x, y, w: int | bool = False, o: tuple[int, int] = (0, 0)):
+    if isinstance(w, bool):
+        if w:
+            w = wall_size
+        else:
+            w = 1
+    x, y = wall_pos_to_px((x, y), w, o)
+    cur_pos[0] = x
+    cur_pos[1] = y
+    return {'action': 'move_mouse', 'x': x, 'y': y}
+
+def tm(wtype):
+    x, y = type_to_position(
+        wtype, WALLS_TYPE_COUNT, cur_pos
+    )
+    return move(x, y)
+
+def cm(wtype):
+    x, y = type_to_position(
+        wtype, WALLS_COLOR_COUNT, cur_pos
+    )
+    return move(x, y)
+
+def gwd(l, index, default='None'):
+    return l[index] if index < len(l) else default
+
+def instant(cmd):
+    try:
+        cmd["flags"].append("instant")
+    except KeyError:
+        cmd["flags"] = ["instant"]
+    return cmd
+
+def get_micro_instructions(instruction) -> list[str]:
+    global cur_joint
+    com = instruction
+    tokens = instruction.split()
+    command = tokens[0]
+
+    link = True
+    i = tokens[1:]
+    arg_len = len(i)
+    match command:
+        case 'wall':
+            instruction = f'tcwall place 1 x1 {i[0]} y1 {i[1]} x2 {gwd(i, 2)} y2 {gwd(i, 3)}'
+        case 'type_wall':
+            t = 'None'
+            if len(i) % 2 == 1:
+                t = i.pop(-1)
+            instruction = f'tcwall place 1 x1 {i[0]} y1 {i[1]} x2 {gwd(i, 2)} y2 {gwd(i, 3)} type {t}'
+        case 'color_wall':
+            c = 'None'
+            if len(i) % 2 == 1:
+                c = i.pop(-1)
+            else:
+                c = -1
+            instruction = f'tcwall place 1 x1 {i[0]} y1 {i[1]} x2 {gwd(i, 2)} y2 {gwd(i, 3)} color {c}'
+        case 't':
+            return tap(i[0])
+        case 'polygon':
+            klass = gwd(i, 2)
+            if i != 'None':
+                klass = (POLYGON_TYPE_COUNT - int(klass)) % POLYGON_TYPE_COUNT
+            instruction = f'ppolygon place 1 x {i[0]} y {i[1]} class {klass} size {gwd(i, 3)} tier {gwd(i, 4)}'
+        case 'polygon_type':
+            klass = gwd(i, 2)
+            if i != 'None':
+                klass = (POLYGON_TYPE_COUNT - int(klass)) % POLYGON_TYPE_COUNT
+            instruction = f'ppolygon place 0 x {i[0]} y {i[1]} class {klass} size {gwd(i, 3)} tier {gwd(i, 4)}'
+        case 'joint':
+            instruction = f'jjoint x1 {i[0]} y1 {i[1]} x2 {i[2]} y2 {i[3]} joint {gwd(i, 4)}'
+        case _:
+            link = False
+    if link:
+        return get_micro_instructions(instruction)
+    
+
+    btr_tkns = dict(zip(i[::2], i[1::2]))
+    res = []
+    match command:
+        case 'tcwall':
+            x1, y1 = btr_tkns.get('x1', 'None'), btr_tkns.get('y1', 'None')
+            if x1 != 'None' and y1 != 'None':
+                x1, y1 = int(x1), int(y1)
+                res.append(move(x1, y1, w=True))
+            place = btr_tkns.get('place')
+            if place == '1':
+                res.append(press('KeyX'))
+            wtype = btr_tkns.get('type', 'None')
+            if wtype != 'None':
+                wtype = int(wtype)
+                res.extend(
+                    [
+                        press('KeyZ'),
+                        tm(wtype),
+                        release('KeyZ'),
+                    ]
+                )
+            color = btr_tkns.get('color', 'None')
+            if color != 'None':
+                color = int(color)
+                if color == -1:
+                    res.extend(tap('KeyC'))
+                else:
+                    res.extend(
+                        [
+                            press('KeyC'),
+                            cm(color),
+                            release('KeyC'),
+                        ]
+                    )
+            x2, y2 = btr_tkns.get('x2', 'None'), btr_tkns.get('y2', 'None')
+            if x2 != 'None' and y2 != 'None':
+                res.append(move(x2, y2, w=True))
+            elif color != 'None' or wtype != 'None':
+                res.append(move(x1, y1, w=True))
+            if place == '1':
+                res.append(instant(release('KeyX')))
+        case 'ppolygon':
+            place = btr_tkns.get('place')
+            x, y = btr_tkns.get('x', 'None'), btr_tkns.get('y', 'None')
+            klass, size, tier = btr_tkns.get('class', 'None'), btr_tkns.get('size', 'None'), btr_tkns.get('tier', 'None')
+            if x != 'None' and y != 'None':
+                x, y = int(x), int(y)
+                res.append(move(x, y, w=True))
+            if place == '1':
+                res.extend(tap('KeyF'))
+            ch = klass != 'None' or size != 'None' or tier != 'None'
+            if klass != 'None':
+                klass = int(klass)
+                res.append(press('KeyZ'))
+                res.append(move(*polygon_class_move(klass), o=cur_pos))
+                res.append(release('KeyZ'))
+            if size != 'None':
+                size = int(size)
+                if klass != 'None':
+                    res.append(move(x, y, w=True))
+                res.append(press('KeyZ'))
+                res.append(move(*polygon_size_move(size), o=cur_pos))
+                res.append(release('KeyZ'))
+            if tier != 'None':
+                tier = int(tier)
+                if size != 'None':
+                    res.append(move(x, y, w=True))
+                res.append(press('KeyZ'))
+                res.append(move(*polygon_tier_move(tier), o=cur_pos))
+                res.append(release('KeyZ'))
+            return res
+        case 'jjoint':
+            unit = btr_tkns.get('unit', 'None')
+            x1, y1 = btr_tkns.get('x1', 'None'), btr_tkns.get('y1', 'None')
+            x2, y2 = btr_tkns.get('x2', 'None'), btr_tkns.get('y2', 'None')
+            joint = btr_tkns.get('joint', 'None')
+            print(unit, x1, y1, x2, y2, joint)
+            if x1 != 'None' and y1 != 'None' and x2 != 'None' and y2 != 'None':
+                if joint != 'None':
+                    res.append(move(*anchor, w=True))
+                    res.extend(select_joint(joint))
+                res.append(move(x1, y1, w=True))
+                res.append(press('KeyJ'))
+                if unit == "grid":
+                    res.append(move(x2, y2, o=(x1, y1)))
+                else:
+                    res.append(move(x2, y2, w=True))
+                res.append(release('KeyJ'))
+            else:
+                print("invalid position")
+            print(res)
+        case 'drag':
+            unit = btr_tkns.get('unit', 'None')
+            x1, y1 = btr_tkns.get('x1', 'None'), btr_tkns.get('y1', 'None')
+            x2, y2 = btr_tkns.get('x2', 'None'), btr_tkns.get('y2', 'None')
+            if x1 != 'None' and y1 != 'None' and x2 != 'None' and y2 != 'None':
+                res.extend([
+                    move(x1, y1, w=True),
+                    press('KeyD'),
+                ])
+                if unit == "grid":
+                    res.append(move(x2, y2, o=(x1, y1)))
+                else:
+                    res.append(move(x2, y2, w=True))
+                res.append(release('KeyD'))
+            else:
+                print("invalid position")
+        case '_':
+            print(f"Unknown instruction: {command}")
+    if None in res:
+        print(f"None in res!")
+    if len(res) > 0:
+        return res
+
+def wall_pos_to_px(
+    wall_pos: tuple[int | str, int | str] | list[str],
+    wall_px_size: float,
+    px_offset: tuple[float, float] | list[str] = (0, 0)
+) -> tuple[int, int]:
+
+    """Converts grid position to screen position.
+
+    If get strings, tries to convert them into number.
+    """
+
+    rx = int(float(wall_pos[0]) * float(wall_px_size) + float(px_offset[0]))
+    ry = int(float(wall_pos[1]) * float(wall_px_size) + float(px_offset[1]))
+
+    return rx, ry
+
+
+def angle_to_vector(angle):
+    """Converts angle to vector."""
+
+    angle = float(angle)
+    rad_angle = angle * pi / 180
+    return (sin(rad_angle), -cos(rad_angle))
+
+
+def type_to_position(
+    type_index, type_count, offset=(0, 0)
+):
+    """Converts type to position."""
+
+    type_index = int(type_index)
+    type_max_angle = 360 / type_count
+    type_vector = angle_to_vector(type_max_angle * (float(type_index) + 0.5))
+    type_vector = wall_pos_to_px(type_vector, type_ch_len, offset)
+    return type_vector
+
+
+def polygon_size_move(siz, offset=(0, 0)):
+    global cur_polygon
+    siz = int(siz)
+    size = (siz + POLYGON_SIZE_COUNT - cur_polygon[1]) % POLYGON_SIZE_COUNT
+    cur_polygon[1] = siz
+    w_offset = (size * POLYGON_SIZE_MOVE_OFFSET, 0)
+    #print(cur_polygon, 'a', size)
+    return wall_pos_to_px(w_offset, type_ch_len, offset)
+
+def polygon_tier_move(tier, offset=(0, 0)):
+    global cur_polygon
+    tier = int(tier)
+    size = (tier + POLYGON_TIER_COUNT - cur_polygon[2]) % POLYGON_TIER_COUNT
+    cur_polygon[2] = tier
+    w_offset = (size * POLYGON_TIER_MOVE_OFFSET * 0.70710678, size * POLYGON_TIER_MOVE_OFFSET * 0.70710678)
+    #print(cur_polygon, 'a', size)
+    return wall_pos_to_px(w_offset, type_ch_len, offset)
+
+def polygon_class_move(typ, offset=(0, 0)):
+    global cur_polygon
+    typ = int(typ)
+    size = (typ + POLYGON_TYPE_COUNT - cur_polygon[0]) % POLYGON_TYPE_COUNT
+    cur_polygon[0] = typ
+    w_offset = (size * POLYGON_TYPE_MOVE_OFFSET * 0.70710678, size * POLYGON_TYPE_MOVE_OFFSET * -0.70710678)
+    #print(cur_polygon, 'a', size)
+    return wall_pos_to_px(w_offset, type_ch_len, offset)
+
+def select_joint(joint):
+    global cur_joint
+    joint = int(joint)
+    joff = (joint + JOINTS_TYPE_COUNT - cur_joint) % JOINTS_TYPE_COUNT
+    cur_joint = joint
+    res = [*tap('KeyJ') * joff]
+    return res

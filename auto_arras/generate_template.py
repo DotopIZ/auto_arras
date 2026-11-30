@@ -11,7 +11,7 @@ from .utils.optimize_indexes import to_walls, get_squares, color_squares, read_s
 from .utils.image_manipulation import (
     resize_image, quantize_to_palette, black_and_white,
 )
-from .config import WALL_COLORS, WALL_TYPE_COLORS, POLYGON_SIZE_COUNT, POLYGON_TIER_COUNT, POLYGON_TYPE_COUNT
+from .config import WALL_COLORS, WALL_TYPE_COLORS, POLYGON_SIZE_COUNT, POLYGON_TIER_COUNT, POLYGON_TYPE_COUNT, WALLS_COLOR_COUNT, WALLS_TYPE_COUNT, JOINTS_TYPE_COUNT
 from .utils.util_types import FilePathType
 from .utils.template_utils import save_template
 from .utils.gen_utils import compile_template
@@ -54,8 +54,7 @@ def image(
     bw_threshold: Annotated[Optional[int], typer.Option("--b&w_threshold", "-b")] = 127,
     bw_invert: Annotated[Optional[bool], typer.Option("--invert/--dont-invert", "-i/-I")] = False,
     optimize: Annotated[Optional[bool], typer.Option("--optimize/--dont-optimize", "-o/-O")] = True,
-    preview: Annotated[Optional[bool], typer.Option("--preview/--dont-preview", "-p/-P")] = True,
-    joint: bool = False,
+    preview: Annotated[Optional[bool], typer.Option("--preview/--dont-preview", "-p/-P")] = False,
 ) -> list[str]:
     """Converts image to walls."""
 
@@ -68,20 +67,21 @@ def image(
         img = quantize_to_palette(img, WALL_COLORS, dither)
     else:
         img = black_and_white(img, WALL_COLORS, bw_threshold, bw_invert)
+
     
     if optimize:
         if color:
-            image_template, wall_count = color_squares(img, backgr=True, joint=joint)
+            image_template, wall_count = color_squares(img, backgr=True)
         else:
-            image_template, skip, wall_count = get_squares(img, True, joint=joint)
+            image_template, skip, wall_count = get_squares(img, True)
     else:
         image_template, wall_count = to_walls(img)
     print(f"Сгенерерировано {wall_count} стен, чтоб стереть напиши 'python main.py generate clear {wall_count}' и затем 'python main.py paste'")
 
     if preview:
         print("Открыто превью полученного изображение")
-        img.save("preview.png") # in case img.show doesnt work
         img.show("Превью полученного изображения")
+    img.save("preview.png") # in case img.show doesnt work
 
     return image_template
 
@@ -90,7 +90,7 @@ def image(
 def schematic(
     image_path: FilePathType,
     ignore_color: tuple[int, int, int, int] = (255, 255, 255, 255),
-    preview: Annotated[Optional[bool], typer.Option("--preview/--dont-preview", "-p/-P")] = True,
+    preview: Annotated[Optional[bool], typer.Option("--preview/--dont-preview", "-p/-P")] = False,
 ) -> list[str]:
     """Converts schematic image to walls."""
 
@@ -101,7 +101,7 @@ def schematic(
 
     if preview:
         print("Открыто превью схематики")
-        img.show("Превью схематики")
+    img.show("Превью схематики")
 
     return ret
 
@@ -110,6 +110,12 @@ def schematic(
 def clear(times: int):
     """Uses whirpool and kill to delete entities"""
     ret = ['t w', 't k'] * times
+    return ret
+
+@app.command()
+def crash(times: int):
+    """Uses whirpool and kill to delete entities"""
+    ret = ['t c', 't h'] * times
     return ret
 
 @app.command()
@@ -127,13 +133,36 @@ def ruler(ruler_length: int):
     return template
 
 @app.command()
+def colors():
+    ret = []
+    for i in range(WALLS_COLOR_COUNT):
+        ret.append(f'color_wall {i} {0} {i}')
+    return ret
+
+@app.command()
+def types():
+    ret = []
+    for i in range(WALLS_TYPE_COUNT):
+        ret.append(f'type_wall {i} {0} {i}')
+    return ret
+
+@app.command()
 def polygons():
     """Generates a grid of polygons of different type size and tier"""
     ret = []
-    for a in range(POLYGON_TYPE_COUNT):
-        for b in range(POLYGON_SIZE_COUNT):
-            for c in range(POLYGON_TIER_COUNT):
-                ret.append(f"polygon {a*2+c*2} {b*2} {a} {b} {c}")
+    for a in range(1, POLYGON_TYPE_COUNT):
+        for b in range(0, POLYGON_SIZE_COUNT):
+            for c in range(1, POLYGON_TIER_COUNT):
+                ret.append(f"ppolygon place 1 x {a*2+c*2*POLYGON_TYPE_COUNT} y {b*2} class {a} size {b} tier {c}")
+    return ret
+
+@app.command()
+def joints():
+    ret = []
+    for a in range(JOINTS_TYPE_COUNT):
+        ret.append(f'tcwall place 1 x1 {a} y1 {0}')
+        ret.append(f'tcwall place 1 x1 {a} y1 {2}')
+        ret.append(f'joint {a} {0} {a} {2} {a}')
     return ret
 
 @app.command()

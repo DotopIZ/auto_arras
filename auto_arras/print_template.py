@@ -531,7 +531,6 @@ OR ELSE THE MACRO WILL WORK WRONG.""")
     kc.press('`')
     try:
         for instruction in template_lines:
-            print(f"{instruction=}")
             micro_instructions = get_micro_instructions(instruction)
             for micro_instruction in micro_instructions:
                 exec_instruction(
