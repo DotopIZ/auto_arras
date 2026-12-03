@@ -41,15 +41,17 @@ def export(exported_layers):
                     x2, y2 = get_wall_end_pos(pos[0], pos[1], size)
 
                 color = props.get("COLOR", 'None')
-                if color and color != 'None':
+                print(f'{color=}')
+                if color == '0':
+                    color = 'None'
+                if color != 'None':
                     try:
                         color = int(color) - 1
                     except (ValueError, TypeError):
                         color = 'None'
 
                 ret.append(
-                    f'tcwall place {place} x1 {pos[0]} y1 {pos[1]} '
-                    f'x2 {x2} y2 {y2} type {toolid} color {color}'
+                    f'tcwall place {place} x1 {pos[0]} y1 {pos[1]} x2 {x2} y2 {y2} type {toolid} color {color}'
                 )
 
             elif group == "OTHER" and tool == "POLY":
@@ -57,8 +59,8 @@ def export(exported_layers):
                 size = _prop_str(props, "SIZE")
                 tier = _prop_str(props, "TIER")
                 ch = _prop_str(props, "CHANGE TYPE")
-                p = not int(ch)
-                ret.append(f"ppolygon place {p} y {pos[1]} class {klass} size {size} tier {tier}")
+                p = int(not int(ch))
+                ret.append(f"polygon {pos[0]} {pos[1]} {klass} {size} {tier}")
 
             if props.get("TEAM") == '1':
                 ret.append("team")

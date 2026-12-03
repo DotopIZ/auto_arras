@@ -10,17 +10,21 @@ app = typer.Typer()
 cur_joint = 0
 cur_polygon = [0, 0, 0]
 cur_pos = [0, 0]
+cur_type = 0
 wall_size = 60
 type_ch_len = 60
 anchor = [-1, -1]
 
 @app.command()
-def compile(template: typer.FileText, save_path: Path, wwall_size: float = 60, aanchor: tuple[int, int] = (-1, -1)):
+def compile(template: Path, save_path: Path, wwall_size: float = 60, aanchor: tuple[int, int] = (-1, -1)):
     "Compiles from txt template for auto_arras to json schematic for arras_paste"
     global wall_size, anchor
     wall_size = wwall_size
+    #print(f'{template=}')
     anchor = aanchor
-    compiled = compile_template(template)
+    with open(template, 'r') as f:
+        c = f.read()
+        compiled = compile_template(c)
     with open(save_path, "w") as f:
         json.dump(compiled, f, indent=4)
     print("Done.")
@@ -28,7 +32,11 @@ def compile(template: typer.FileText, save_path: Path, wwall_size: float = 60, a
 
 def compile_template(template):
     res = []
+    if '\n' in template:
+        template = template.split('\n')
+    #print(f'{template=}')
     for line in template:
+        #print(f'{line=}')
         micro = get_micro_instructions(line)
         if micro is not None and micro != 'None' and len(micro) > 0:
             res.extend(micro)
@@ -44,7 +52,16 @@ def press(keyCode):
 def release(keyCode):
     return {'action': 'release', 'keyCode': keyCode}
 
-def tap(keyCode):
+def noop():
+    return {'action': 'noop'}
+
+def tap(keyCode, long=False):
+    if long:
+        return [
+        press(keyCode),
+        noop(),
+        release(keyCode)
+    ]
     return [
         press(keyCode),
         release(keyCode)
@@ -83,8 +100,9 @@ def instant(cmd):
         cmd["flags"] = ["instant"]
     return cmd
 
+
 def get_micro_instructions(instruction) -> list[str]:
-    global cur_joint
+    global cur_joint, cur_type  
     com = instruction
     tokens = instruction.split()
     command = tokens[0]
@@ -92,6 +110,7 @@ def get_micro_instructions(instruction) -> list[str]:
     link = True
     i = tokens[1:]
     arg_len = len(i)
+    print(f'{command=} {i=}')
     match command:
         case 'wall':
             instruction = f'tcwall place 1 x1 {i[0]} y1 {i[1]} x2 {gwd(i, 2)} y2 {gwd(i, 3)}'
@@ -129,30 +148,39 @@ def get_micro_instructions(instruction) -> list[str]:
 
     btr_tkns = dict(zip(i[::2], i[1::2]))
     res = []
+    print(f'{command=} {btr_tkns=}')
     match command:
         case 'tcwall':
             x1, y1 = btr_tkns.get('x1', 'None'), btr_tkns.get('y1', 'None')
+            x2, y2 = btr_tkns.get('x2', 'None'), btr_tkns.get('y2', 'None')
+            if x1 == x2 and y1 == y2:
+                x2 = y2 = 'None'
             if x1 != 'None' and y1 != 'None':
                 x1, y1 = int(x1), int(y1)
                 res.append(move(x1, y1, w=True))
             place = btr_tkns.get('place')
             if place == '1':
                 res.append(press('KeyX'))
+                if (x2 == 'None' and y2 == 'None'):
+                    res.append(release('KeyX'))
             wtype = btr_tkns.get('type', 'None')
             if wtype != 'None':
                 wtype = int(wtype)
-                res.extend(
-                    [
-                        press('KeyZ'),
-                        tm(wtype),
-                        release('KeyZ'),
-                    ]
-                )
+                if wtype != cur_type:
+                    cur_type = wtype
+                    res.extend(
+                        [
+                            press('KeyZ'),
+                            tm(wtype),
+                            release('KeyZ'),
+                        ]
+                    )
             color = btr_tkns.get('color', 'None')
             if color != 'None':
                 color = int(color)
                 if color == -1:
-                    res.extend(tap('KeyC'))
+                    print("tapping")
+                    res.extend(tap('KeyC', long=True))
                 else:
                     res.extend(
                         [
@@ -161,13 +189,11 @@ def get_micro_instructions(instruction) -> list[str]:
                             release('KeyC'),
                         ]
                     )
-            x2, y2 = btr_tkns.get('x2', 'None'), btr_tkns.get('y2', 'None')
-            if x2 != 'None' and y2 != 'None':
+            else:
+                print("COLOR NONE!!!!")
+            if x2 != 'None' and y2 != 'None' and place == '1':
                 res.append(move(x2, y2, w=True))
-            elif color != 'None' or wtype != 'None':
-                res.append(move(x1, y1, w=True))
-            if place == '1':
-                res.append(instant(release('KeyX')))
+                res.append(release('KeyX'))
         case 'ppolygon':
             place = btr_tkns.get('place')
             x, y = btr_tkns.get('x', 'None'), btr_tkns.get('y', 'None')
@@ -176,7 +202,7 @@ def get_micro_instructions(instruction) -> list[str]:
                 x, y = int(x), int(y)
                 res.append(move(x, y, w=True))
             if place == '1':
-                res.extend(tap('KeyF'))
+                res.extend([press('KeyF'), release('KeyF')])
             ch = klass != 'None' or size != 'None' or tier != 'None'
             if klass != 'None':
                 klass = int(klass)
@@ -197,13 +223,13 @@ def get_micro_instructions(instruction) -> list[str]:
                 res.append(press('KeyZ'))
                 res.append(move(*polygon_tier_move(tier), o=cur_pos))
                 res.append(release('KeyZ'))
-            return res
+            #print(f'{place=} {x=}, {y=}, {klass=} {tier=} {size=}')
         case 'jjoint':
             unit = btr_tkns.get('unit', 'None')
             x1, y1 = btr_tkns.get('x1', 'None'), btr_tkns.get('y1', 'None')
             x2, y2 = btr_tkns.get('x2', 'None'), btr_tkns.get('y2', 'None')
             joint = btr_tkns.get('joint', 'None')
-            print(unit, x1, y1, x2, y2, joint)
+            #print(f'{unit=}, {x1=}, {y1=}, {x2=}, {y2=}, {joint=}')
             if x1 != 'None' and y1 != 'None' and x2 != 'None' and y2 != 'None':
                 if joint != 'None':
                     res.append(move(*anchor, w=True))
@@ -217,7 +243,6 @@ def get_micro_instructions(instruction) -> list[str]:
                 res.append(release('KeyJ'))
             else:
                 print("invalid position")
-            print(res)
         case 'drag':
             unit = btr_tkns.get('unit', 'None')
             x1, y1 = btr_tkns.get('x1', 'None'), btr_tkns.get('y1', 'None')
@@ -236,6 +261,7 @@ def get_micro_instructions(instruction) -> list[str]:
                 print("invalid position")
         case '_':
             print(f"Unknown instruction: {command}")
+    print(f'{res=}')
     if None in res:
         print(f"None in res!")
     if len(res) > 0:

@@ -13,6 +13,7 @@ from schematic_editor.chunked import ChunkedLayerData, ChunkedLayerLines
 from schematic_editor.exporter import export
 from schematic_editor.ui_helpers import rgba_list_to_hex, get_contrast_color, safe_int
 from schematic_editor.paste_dialog import PasteDialog
+from auto_arras.compile_template import compile
 
 
 class GridApp:
@@ -542,18 +543,24 @@ class GridApp:
         self.request_redraw()
 
     def export_data(self, file_path=None):
+        exported = export(self.layers)
+        print(exported)
+        processed_data = compile(exported, file_path)
+        """
         try:
-            processed_data = export(self.layers)
+            exported = export(self.layers)
+            print(exported)
+            processed_data = compile(exported, file_path)
         except Exception as e:
             messagebox.showerror(self.t("msg_export_err_title"),
                                  self.t("msg_export_prep_err", e))
-            return False
-
+            return False"""
+        """
         if not file_path:
             file_path = filedialog.asksaveasfilename(
                 title=self.t("export_dialog_title"),
                 defaultextension=".txt",
-                filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+                filetypes=[("Text files", "*.json"), ("All files", "*.*")])
             if not file_path:
                 return False
         try:
@@ -567,7 +574,7 @@ class GridApp:
         except Exception as e:
             messagebox.showerror(self.t("msg_export_err_title"),
                                  self.t("msg_export_write_err", e))
-            return False
+            return False"""
 
     def open_paste_dialog(self):
         self.commit_floating()
@@ -588,7 +595,7 @@ class GridApp:
             return False
         file_path = os.path.splitext(file_path)[0]
         json_path = file_path + '.json'
-        export_path = file_path + '.txt'
+        export_path = file_path + '_4script.json'
         payload = {
             "layers": [
                 {
@@ -600,10 +607,10 @@ class GridApp:
                 } for l in self.layers
             ]
         }
+        self.export_data(export_path)
         try:
             with open(json_path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=4)
-            self.export_data(export_path)
             self.is_dirty = False
             self.update_title()
             return True
