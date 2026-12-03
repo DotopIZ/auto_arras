@@ -22,9 +22,14 @@ def compile(template: Path, save_path: Path, wwall_size: float = 60, aanchor: tu
     wall_size = wwall_size
     #print(f'{template=}')
     anchor = aanchor
-    with open(template, 'r') as f:
-        c = f.read()
-        compiled = compile_template(c)
+    try:
+        with open(template, 'r') as f:
+            c = f.read()
+            compiled = compile_template(c)
+    except OSError:
+        compiled = compile_template(template)
+    except FileNotFoundError:
+        compiled = compile_template(template)
     with open(save_path, "w") as f:
         json.dump(compiled, f, indent=4)
     print("Done.")

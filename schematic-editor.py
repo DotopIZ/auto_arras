@@ -13,7 +13,7 @@ from schematic_editor.chunked import ChunkedLayerData, ChunkedLayerLines
 from schematic_editor.exporter import export
 from schematic_editor.ui_helpers import rgba_list_to_hex, get_contrast_color, safe_int
 from schematic_editor.paste_dialog import PasteDialog
-from auto_arras.compile_template import compile_template
+from auto_arras.compile_template import compile
 
 
 class GridApp:
@@ -545,7 +545,7 @@ class GridApp:
     def export_data(self, file_path=None):
         exported = export(self.layers)
         print(exported)
-        processed_data = compile_template(exported, file_path)
+        processed_data = compile(exported, file_path)
         """
         try:
             exported = export(self.layers)
