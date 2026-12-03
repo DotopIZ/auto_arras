@@ -1163,6 +1163,26 @@ class GridApp:
                 if lo_c <= c <= hi_c and lo_r <= r <= hi_r:
                     self._draw_cell(c, r, item, draw_text, font_size)
 
+    def _draw_grid(self, start_col, end_col, start_row, end_row):
+        """Рисует сетку клеток.
+
+        Рисуется только при достаточно крупном масштабе (>= min_cell_size_grid),
+        иначе количество линий резко растёт и это бьёт по производительности.
+        """
+        if self.cell_size < self.min_cell_size_grid:
+            return
+        color = "#909090"
+        for c in range(start_col, end_col + 1):
+            x = c * self.cell_size - self.cam_x
+            if -1 <= x <= self.view_width + 1:
+                self.canvas.create_line(
+                    x, 0, x, self.view_height, fill=color, tags="grid")
+        for r in range(start_row, end_row + 1):
+            y = r * self.cell_size - self.cam_y
+            if -1 <= y <= self.view_height + 1:
+                self.canvas.create_line(
+                    0, y, self.view_width, y, fill=color, tags="grid")
+
     def redraw_canvas(self):
         self.canvas.delete("all")
 
@@ -1170,6 +1190,7 @@ class GridApp:
         end_col = int((self.cam_x + self.view_width) // self.cell_size) + 1
         start_row = int(self.cam_y // self.cell_size)
         end_row = int((self.cam_y + self.view_height) // self.cell_size) + 1
+        self._draw_grid(start_col, end_col, start_row, end_row)
 
         draw_outline = self.cell_size >= self.min_cell_size_grid
         outline_color = "gray" if draw_outline else ""
