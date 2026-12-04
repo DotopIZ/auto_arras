@@ -1507,7 +1507,6 @@ class GridApp:
         end_col = int((self.cam_x + self.view_width) // self.cell_size) + 1
         start_row = int(self.cam_y // self.cell_size)
         end_row = int((self.cam_y + self.view_height) // self.cell_size) + 1
-        self._draw_grid(start_col, end_col, start_row, end_row)
 
         draw_outline = self.cell_size >= self.min_cell_size_grid
         outline_color = "gray" if draw_outline else ""
@@ -1537,7 +1536,6 @@ class GridApp:
                     y2 = r2 * self.cell_size - self.cam_y + self.cell_size / 2
                     self._draw_line(x1, y1, x2, y2, item, False, 0)
 
-        self._draw_comments()
 
         if start_col <= 0 < end_col and start_row <= 0 < end_row:
             ox1 = -self.cam_x
@@ -1577,6 +1575,8 @@ class GridApp:
                         x1, y1, x2, y2, item, draw_text,
                         max(8, int(self.cell_size / 6)))
 
+        self._draw_grid(start_col, end_col, start_row, end_row)
+        self._draw_comments()
         self._draw_floating_comments()
         self.update_selection_rect_visual()
 

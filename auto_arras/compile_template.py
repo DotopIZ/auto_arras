@@ -208,15 +208,20 @@ def get_micro_instructions(instruction) -> list[str]:
                 res.append(move(x, y, w=True))
             if place == '1':
                 res.extend([press('KeyF'), release('KeyF')])
+            if klass != 'None':
+                    klass = int(klass)
+            if size != 'None':
+                    size = int(size)
+            if tier != 'None':
+                    tier = int(tier)
+            print([klass, size, tier], cur_polygon)
             if [klass, size, tier] != cur_polygon:
                 if klass != 'None':
-                    klass = int(klass)
                     res.append(press('KeyZ'))
                     res.append(move(*polygon_class_move(klass), o=cur_pos))
                     res.append(release('KeyZ'))
                     cur_polygon[0] = klass
                 if size != 'None':
-                    size = int(size)
                     if klass != 'None':
                         res.append(move(x, y, w=True))
                     res.append(press('KeyZ'))
@@ -224,7 +229,6 @@ def get_micro_instructions(instruction) -> list[str]:
                     res.append(release('KeyZ'))
                     cur_polygon[1] = size
                 if tier != 'None':
-                    tier = int(tier)
                     if size != 'None':
                         res.append(move(x, y, w=True))
                     res.append(press('KeyZ'))
