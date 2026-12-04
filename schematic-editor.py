@@ -18,6 +18,10 @@ from auto_arras.compile_template import compile
 COMMENT_TOOL_NAME = "COMMENT"
 COMMENT_DEFAULT_COLOR = "#f39c12"
 
+def _comment_inside_rect(comment, min_c, min_r, max_c, max_r):
+    c1, r1, c2, r2 = comment["rect"]
+    return c1 >= min_c and c2 <= max_c and r1 >= min_r and r2 <= max_r
+
 
 class GridApp:
     CAMERA_SPEED = 1500.0
@@ -80,6 +84,7 @@ class GridApp:
 
         self.floating_data = None
         self.floating_lines = None
+        self.floating_comments = None
         self.floating_offset = (0, 0)
         self._floating_state_saved = False
         self.clipboard = None
@@ -208,6 +213,12 @@ class GridApp:
             if (min_c <= c1 <= max_c and min_r <= r1 <= max_r and
                     min_c <= c2 <= max_c and min_r <= r2 <= max_r):
                 yield key, item
+    
+    def _iter_comments_in_rect(self, min_c, min_r, max_c, max_r):
+        layer = self.layers[self.active_layer_idx]
+        for idx, c in enumerate(layer.get("comments", [])):
+            if _comment_inside_rect(c, min_c, min_r, max_c, max_r):
+                yield idx, c
 
     def _iter_lines_in_rect_keys(self, min_c, min_r, max_c, max_r):
         for key, _ in self._iter_lines_in_rect(min_c, min_r, max_c, max_r):
@@ -218,7 +229,9 @@ class GridApp:
             self._iter_cells_in_rect_keys(min_c, min_r, max_c, max_r), None) is not None
         has_lines = next(
             self._iter_lines_in_rect_keys(min_c, min_r, max_c, max_r), None) is not None
-        return has_elements, has_lines
+        has_comments = next(
+            self._iter_comments_in_rect(min_c, min_r, max_c, max_r), None) is not None
+        return has_elements, has_lines, has_comments
 
     def _lines_touching_cell(self, loc):
         """O(1) поиск линий с концом в клетке loc."""
@@ -358,73 +371,82 @@ class GridApp:
             return None
         return result["value"], result["color"]
 
-    def _draw_comments(self):
-        """Рисует комментарии: полупрозрачная заливка + рамка + сам текст."""
-        if self.cell_size < 3:
+    def _draw_single_comment(self, x1, y1, x2, y2, text, color):
+        if x2 < 0 or y2 < 0 or x1 > self.view_width or y1 > self.view_height:
+            return
+        self.canvas.create_rectangle(
+            x1, y1, x2, y2,
+            fill=color, outline="",
+            stipple="gray50",
+            tags="comment")
+        self.canvas.create_rectangle(
+            x1, y1, x2, y2,
+            outline=color, width=2, dash=(4, 3),
+            tags="comment")
+
+        text = (text or "").strip()
+        if not text:
             return
 
+        font_size = max(8, min(14, int(self.cell_size * 0.4)))
+        padding = max(2, int(self.cell_size * 0.15))
+        avail_w = x2 - x1 - 2 * padding
+        avail_h = y2 - y1 - 2 * padding
+        if avail_w < font_size or avail_h < font_size + 2:
+            return
+
+        chars_per_line = max(1, int(avail_w / (font_size * 0.55)))
+        max_lines = max(1, int(avail_h / (font_size + 2)))
+        max_chars = chars_per_line * max_lines
+        display = text
+        if len(display) > max_chars:
+            display = display[:max(0, max_chars - 1)].rstrip() + "…"
+
+        self.canvas.create_text(
+            x1 + padding, y1 + padding,
+            text=display,
+            anchor="nw",
+            fill=get_contrast_color(color),
+            font=("Arial", font_size),
+            width=avail_w,
+            tags="comment")
+
+    def _draw_comments(self):
+        if self.cell_size < 3:
+            return
         for layer in self.layers:
             if not layer["visible"]:
                 continue
             for comment in layer.get("comments", []):
                 c1, r1, c2, r2 = comment["rect"]
-                x1 = c1 * self.cell_size - self.cam_x
-                y1 = r1 * self.cell_size - self.cam_y
-                x2 = (c2 + 1) * self.cell_size - self.cam_x
-                y2 = (r2 + 1) * self.cell_size - self.cam_y
-                if x2 < 0 or y2 < 0 or x1 > self.view_width or y1 > self.view_height:
-                    continue
+                self._draw_single_comment(
+                    c1 * self.cell_size - self.cam_x,
+                    r1 * self.cell_size - self.cam_y,
+                    (c2 + 1) * self.cell_size - self.cam_x,
+                    (r2 + 1) * self.cell_size - self.cam_y,
+                    comment.get("text", ""),
+                    comment.get("color", COMMENT_DEFAULT_COLOR))
 
-                color = comment.get("color", COMMENT_DEFAULT_COLOR)
-
-                # Полупрозрачная заливка через stipple (tkinter не знает alpha)
-                self.canvas.create_rectangle(
-                    x1, y1, x2, y2,
-                    fill=color, outline="",
-                    stipple="gray50",
-                    tags="comment")
-                # Пунктирная рамка
-                self.canvas.create_rectangle(
-                    x1, y1, x2, y2,
-                    outline=color, width=2, dash=(4, 3),
-                    tags="comment")
-
-                text = (comment.get("text") or "").strip()
-                if not text:
-                    continue
-
-                # Размер шрифта растёт с зумом, но ограничен разумными рамками
-                font_size = max(8, min(14, int(self.cell_size * 0.4)))
-                padding = max(2, int(self.cell_size * 0.15))
-                avail_w = x2 - x1 - 2 * padding
-                avail_h = y2 - y1 - 2 * padding
-                if avail_w < font_size or avail_h < font_size + 2:
-                    continue
-
-                # Обрезаем хвост, чтобы текст не вылезал за область
-                # (tkinter умеет только wrap, но не clip)
-                chars_per_line = max(1, int(avail_w / (font_size * 0.55)))
-                max_lines = max(1, int(avail_h / (font_size + 2)))
-                max_chars = chars_per_line * max_lines
-                display = text
-                if len(display) > max_chars:
-                    display = display[:max(0, max_chars - 1)].rstrip() + "…"
-
-                text_color = get_contrast_color(color)
-                self.canvas.create_text(
-                    x1 + padding, y1 + padding,
-                    text=display,
-                    anchor="nw",
-                    fill=text_color,
-                    font=("Arial", font_size),
-                    width=avail_w,
-                    tags="comment")
+    def _draw_floating_comments(self):
+        if not self.floating_comments or self.cell_size < 3:
+            return
+        ox, oy = self.floating_offset
+        for fc in self.floating_comments:
+            c1, r1, c2, r2 = fc["rect"]
+            self._draw_single_comment(
+                (c1 + ox) * self.cell_size - self.cam_x,
+                (r1 + oy) * self.cell_size - self.cam_y,
+                (c2 + ox + 1) * self.cell_size - self.cam_x,
+                (r2 + oy + 1) * self.cell_size - self.cam_y,
+                fc.get("text", ""),
+                fc.get("color", COMMENT_DEFAULT_COLOR))
 
     # ---------- вспомогательные операции над выделением ----------
 
     def _lift_selection_to_floating(self, min_c, min_r, max_c, max_r):
         self.floating_data = {}
         self.floating_lines = {}
+        self.floating_comments = []
 
         cell_keys = []
         for (c, r), item in self._iter_cells_in_rect(min_c, min_r, max_c, max_r):
@@ -443,6 +465,20 @@ class GridApp:
         for key in line_keys:
             del self.grid_lines[key]
 
+        layer = self.layers[self.active_layer_idx]
+        comments = layer.get("comments", [])
+        indices_to_delete = []
+        for idx, c in self._iter_comments_in_rect(min_c, min_r, max_c, max_r):
+            c1, r1, c2, r2 = c["rect"]
+            self.floating_comments.append({
+                "text": c["text"],
+                "color": c.get("color", COMMENT_DEFAULT_COLOR),
+                "rect": (c1 - min_c, r1 - min_r, c2 - min_c, r2 - min_r),
+            })
+            indices_to_delete.append(idx)
+        for idx in reversed(indices_to_delete):
+            del comments[idx]
+
         self.floating_offset = (min_c, min_r)
         self.selection = None
 
@@ -451,6 +487,13 @@ class GridApp:
             del self.grid_data[key]
         for key in list(self._iter_lines_in_rect_keys(min_c, min_r, max_c, max_r)):
             del self.grid_lines[key]
+
+        layer = self.layers[self.active_layer_idx]
+        comments = layer.get("comments", [])
+        indices_to_delete = [idx for idx, _ in
+                             self._iter_comments_in_rect(min_c, min_r, max_c, max_r)]
+        for idx in reversed(indices_to_delete):
+            del comments[idx]
 
     # ============================================================
     #  Инструменты
@@ -826,67 +869,64 @@ class GridApp:
             filetypes=[("JSON files", "*.json"), ("All files", "*.*")])
         if not file_path:
             return
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                data_loaded = json.load(f)
+        with open(file_path, "r", encoding="utf-8") as f:
+            data_loaded = json.load(f)
 
-            new_layers = []
-            if "layers" in data_loaded:
-                for l_data in data_loaded["layers"]:
-                    cells = {}
-                    order_counter = 0
-                    for key_str, item in l_data.get("cells", {}).items():
-                        c_str, r_str = key_str.split(",")
-                        loc = (int(c_str), int(r_str))
-                        item = dict(item)
-                        if "_order" not in item:
-                            item["_order"] = order_counter
-                            order_counter += 1
-                        else:
-                            o = item["_order"]
-                            if isinstance(o, int) and o >= order_counter:
-                                order_counter = o + 1
-                        cells[loc] = item
-                    for key_str, item in l_data.get("lines", {}).items():
-                        p1, p2 = key_str.split(";")
-                        c1, r1 = map(int, p1.split(","))
-                        c2, r2 = map(int, p2.split(","))
-                        item = dict(item)
-                        if "_order" not in item:
-                            item["_order"] = order_counter
-                            order_counter += 1
-                        else:
-                            o = item["_order"]
-                            if isinstance(o, int) and o >= order_counter:
-                                order_counter = o + 1
-                        lines[((c1, r1), (c2, r2))] = item
-                    comments = []
-                    for c in l_data.get("comments", []):
-                        rect = tuple(c.get("rect", (0, 0, 0, 0)))
-                        comments.append({
-                            "text": c.get("text", ""),
-                            "rect": rect,
-                            "color": c.get("color", COMMENT_DEFAULT_COLOR),
-                        })
-                    new_layers.append({
-                        "name": l_data.get("name", "Слой"),
-                        "visible": l_data.get("visible", True),
-                        "data": ChunkedLayerData(cells),
-                        "lines": ChunkedLayerLines(lines),
-                        "comments": comments,
-                        "_order_counter": order_counter,
+        new_layers = []
+        if "layers" in data_loaded:
+            for l_data in data_loaded["layers"]:
+                cells = {}
+                order_counter = 0
+                for key_str, item in l_data.get("cells", {}).items():
+                    c_str, r_str = key_str.split(",")
+                    loc = (int(c_str), int(r_str))
+                    item = dict(item)
+                    if "_order" not in item:
+                        item["_order"] = order_counter
+                        order_counter += 1
+                    else:
+                        o = item["_order"]
+                        if isinstance(o, int) and o >= order_counter:
+                            order_counter = o + 1
+                    cells[loc] = item
+                lines = {}
+                for key_str, item in l_data.get("lines", {}).items():
+                    p1, p2 = key_str.split(";")
+                    c1, r1 = map(int, p1.split(","))
+                    c2, r2 = map(int, p2.split(","))
+                    item = dict(item)
+                    if "_order" not in item:
+                        item["_order"] = order_counter
+                        order_counter += 1
+                    else:
+                        o = item["_order"]
+                        if isinstance(o, int) and o >= order_counter:
+                            order_counter = o + 1
+                    lines[((c1, r1), (c2, r2))] = item
+                comments = []
+                for c in l_data.get("comments", []):
+                    rect = tuple(c.get("rect", (0, 0, 0, 0)))
+                    comments.append({
+                        "text": c.get("text", ""),
+                        "rect": rect,
+                        "color": c.get("color", COMMENT_DEFAULT_COLOR),
                     })
+                new_layers.append({
+                    "name": l_data.get("name", "Слой"),
+                    "visible": l_data.get("visible", True),
+                    "data": ChunkedLayerData(cells),
+                    "lines": ChunkedLayerLines(lines),
+                    "comments": comments,
+                    "_order_counter": order_counter,
+                })
 
-            self.save_state()
-            self.layers = new_layers
-            self.active_layer_idx = 0
-            self.update_right_toolbar()
-            self.request_redraw()
-            self.is_dirty = False
-            self.update_title()
-        except Exception as e:
-            messagebox.showerror(self.t("msg_load_err_title"),
-                                 self.t("msg_load_err", e))
+        self.save_state()
+        self.layers = new_layers
+        self.active_layer_idx = 0
+        self.update_right_toolbar()
+        self.request_redraw()
+        self.is_dirty = False
+        self.update_title()
 
     def on_closing(self):
         if self.is_dirty:
@@ -999,6 +1039,17 @@ class GridApp:
             "comments": [],
             "_order_counter": 0,
         }
+
+    def _has_floating(self):
+        """Активен ли floating-режим (даже если содержимое пустое)."""
+        return (self.floating_data is not None
+                or self.floating_lines is not None
+                or self.floating_comments is not None)
+
+    def _has_floating_content(self):
+        return (bool(self.floating_data)
+                or bool(self.floating_lines)
+                or bool(self.floating_comments))
 
     @staticmethod
     def _copy_item(item):
@@ -1526,6 +1577,7 @@ class GridApp:
                         x1, y1, x2, y2, item, draw_text,
                         max(8, int(self.cell_size / 6)))
 
+        self._draw_floating_comments()
         self.update_selection_rect_visual()
 
     # ============================================================
@@ -1699,13 +1751,11 @@ class GridApp:
         else:
             self._update_status()
 
-        if (self.floating_data is not None or self.floating_lines is not None) \
-                and not self.is_moving_selection:
+        if self._has_floating() and not self.is_moving_selection:
             self.floating_offset = (self.mouse_col, self.mouse_row)
             self.request_redraw()
 
     def is_click_on_selection(self, col, row):
-        # FIX: учитываем и floating_lines, а не только floating_data
         if self.floating_data:
             rel_c = col - self.floating_offset[0]
             rel_r = row - self.floating_offset[1]
@@ -1716,6 +1766,13 @@ class GridApp:
             rel_r = row - self.floating_offset[1]
             for (c1, r1), (c2, r2) in self.floating_lines:
                 if (c1, r1) == (rel_c, rel_r) or (c2, r2) == (rel_c, rel_r):
+                    return True
+        if self.floating_comments:
+            rel_c = col - self.floating_offset[0]
+            rel_r = row - self.floating_offset[1]
+            for fc in self.floating_comments:
+                c1, r1, c2, r2 = fc["rect"]
+                if c1 <= rel_c <= c2 and r1 <= rel_r <= r2:
                     return True
         if self.selection:
             min_c, min_r, max_c, max_r = self.selection
@@ -1744,7 +1801,7 @@ class GridApp:
             self.update_selection_rect_visual()
             return
 
-        if self.floating_data is not None or self.floating_lines is not None:
+        if self._has_floating():
             if self.is_click_on_selection(col, row):
                 self.is_moving_selection = True
                 self.move_start_mouse = (col, row)
@@ -1755,9 +1812,9 @@ class GridApp:
 
         if self.selection and self.is_click_on_selection(col, row):
             min_c, min_r, max_c, max_r = self.selection
-            has_elements, has_lines = self._has_content_in_selection(
+            has_elements, has_lines, has_comments = self._has_content_in_selection(
                 min_c, min_r, max_c, max_r)
-            if has_elements or has_lines:
+            if has_elements or has_lines or has_comments:
                 self.save_state()
                 self._floating_state_saved = True
                 self._lift_selection_to_floating(min_c, min_r, max_c, max_r)
@@ -1786,6 +1843,7 @@ class GridApp:
             return
 
         if self.current_value == COMMENT_TOOL_NAME and self.sel_start is not None:
+            print(self.sel_start)
             self.update_selection(event)
             return
 
@@ -1984,7 +2042,7 @@ class GridApp:
     def during_move(self, event):
         if not self.is_moving_selection:
             return
-        if self.floating_data is None and self.floating_lines is None:
+        if not self._has_floating():
             return
         col, row = self._event_to_cell(event)
         dx = col - self.move_start_mouse[0]
@@ -1994,26 +2052,45 @@ class GridApp:
         self.request_redraw()
 
     def commit_floating(self):
-        # FIX: пустые буферы не создают пустой undo-шаг и не метят dirty
         has_data = bool(self.floating_data)
         has_lines = bool(self.floating_lines)
+        has_comments = bool(self.floating_comments)
+
+        if not has_data and not has_lines and not has_comments:
+            if self._has_floating():
+                self.floating_data = None
+                self.floating_lines = None
+                self.floating_comments = None
+                self._floating_state_saved = False
+                self._clear_selection_and_floating()
+                self.request_redraw()
+            return
 
         if not self._floating_state_saved:
             self.save_state()
 
+        ox, oy = self.floating_offset
+
         if has_data:
             for (rel_c, rel_r), item in self.floating_data.items():
-                abs_c = self.floating_offset[0] + rel_c
-                abs_r = self.floating_offset[1] + rel_r
-                self.grid_data[(abs_c, abs_r)] = self._copy_item(item)
+                self.grid_data[(ox + rel_c, oy + rel_r)] = self._copy_item(item)
 
         if has_lines:
             for (rel_start, rel_end), item in self.floating_lines.items():
-                abs_start = (self.floating_offset[0] + rel_start[0],
-                             self.floating_offset[1] + rel_start[1])
-                abs_end = (self.floating_offset[0] + rel_end[0],
-                           self.floating_offset[1] + rel_end[1])
+                abs_start = (ox + rel_start[0], oy + rel_start[1])
+                abs_end = (ox + rel_end[0], oy + rel_end[1])
                 self.grid_lines[(abs_start, abs_end)] = self._copy_item(item)
+
+        if has_comments:
+            layer = self.layers[self.active_layer_idx]
+            layer.setdefault("comments", [])
+            for fc in self.floating_comments:
+                c1, r1, c2, r2 = fc["rect"]
+                layer["comments"].append({
+                    "text": fc["text"],
+                    "color": fc.get("color", COMMENT_DEFAULT_COLOR),
+                    "rect": (c1 + ox, r1 + oy, c2 + ox, r2 + oy),
+                })
 
         self._floating_state_saved = False
         self.mark_dirty()
@@ -2030,6 +2107,7 @@ class GridApp:
         self.sel_end = None
         self.floating_data = None
         self.floating_lines = None
+        self.floating_comments = None
         self._floating_state_saved = False
         if self.sel_rect_id:
             self.canvas.delete(self.sel_rect_id)
@@ -2046,6 +2124,8 @@ class GridApp:
         self.update_selection_rect_visual()
 
     def update_selection(self, event):
+        if self.sel_start is None:
+            return
         col, row = self._event_to_cell(event)
         self.sel_end = (col, row)
         c1, r1 = self.sel_start
@@ -2064,14 +2144,19 @@ class GridApp:
             self.sel_rect_id = None
 
     def select_all(self, event=None):
-        if self.floating_data is not None or self.floating_lines is not None:
+        if self._has_floating():
             return
-        if not self.grid_data and not self.grid_lines:
+        layer = self.layers[self.active_layer_idx]
+        comments = layer.get("comments", [])
+        if not self.grid_data and not self.grid_lines and not comments:
             return
         cs, rs = [], []
         for (c, r) in self.grid_data:
             cs.append(c); rs.append(r)
         for (c1, r1), (c2, r2) in self.grid_lines:
+            cs.extend((c1, c2)); rs.extend((r1, r2))
+        for cm in comments:
+            c1, r1, c2, r2 = cm["rect"]
             cs.extend((c1, c2)); rs.extend((r1, r2))
         if cs:
             self.selection = (min(cs), min(rs), max(cs), max(rs))
@@ -2080,12 +2165,23 @@ class GridApp:
     def update_selection_rect_visual(self):
         min_c = min_r = max_c = max_r = None
 
-        if self.floating_data:
-            max_rel_c = max(c for c, _ in self.floating_data)
-            max_rel_r = max(r for _, r in self.floating_data)
-            min_c, min_r = self.floating_offset
-            max_c = min_c + max_rel_c
-            max_r = min_r + max_rel_r
+        if self._has_floating():
+            coords = []
+            for (rc, rr) in (self.floating_data or {}):
+                coords.append((rc, rr, rc, rr))
+            for a, b in (self.floating_lines or {}):
+                coords.append((a[0], a[1], b[0], b[1]))
+            for fc in (self.floating_comments or []):
+                coords.append(fc["rect"])
+            if coords:
+                min_rel_c = min(c[0] for c in coords)
+                min_rel_r = min(c[1] for c in coords)
+                max_rel_c = max(c[2] for c in coords)
+                max_rel_r = max(c[3] for c in coords)
+                min_c = self.floating_offset[0] + min_rel_c
+                min_r = self.floating_offset[1] + min_rel_r
+                max_c = self.floating_offset[0] + max_rel_c
+                max_r = self.floating_offset[1] + max_rel_r
         elif self.selection:
             min_c, min_r, max_c, max_r = self.selection
 
@@ -2114,7 +2210,7 @@ class GridApp:
             self.line_start = None
             self.canvas.delete("temp_line")
             return
-        if self.floating_data is not None or self.floating_lines is not None:
+        if self._has_floating():
             if self._floating_state_saved:
                 self.undo()
             else:
@@ -2129,28 +2225,44 @@ class GridApp:
     # ============================================================
 
     def copy_selection(self, event=None):
-        if self.floating_data is not None or self.floating_lines is not None:
+        if self._has_floating():
             self.clipboard = {
-                "cells": {k: {"tool": v["tool"], "props": v["props"].copy()}
+                "cells": {k: self._copy_item(v)
                           for k, v in (self.floating_data or {}).items()},
-                "lines": {k: {"tool": v["tool"], "props": v["props"].copy()}
+                "lines": {k: self._copy_item(v)
                           for k, v in (self.floating_lines or {}).items()},
+                "comments": [dict(c) for c in (self.floating_comments or [])],
             }
             return
 
         if not self.selection:
             return
         min_c, min_r, max_c, max_r = self.selection
+
         cells_clip = {}
         for (c, r), item in self._iter_cells_in_rect(min_c, min_r, max_c, max_r):
-            cells_clip[(c - min_c, r - min_r)] = {
-                "tool": item["tool"], "props": item["props"].copy()}
+            cells_clip[(c - min_c, r - min_r)] = self._copy_item(item)
+
         lines_clip = {}
         for key, item in self._iter_lines_in_rect(min_c, min_r, max_c, max_r):
             (c1, r1), (c2, r2) = key
-            lines_clip[((c1 - min_c, r1 - min_r), (c2 - min_c, r2 - min_r))] = {
-                "tool": item["tool"], "props": item["props"].copy()}
-        self.clipboard = {"cells": cells_clip, "lines": lines_clip}
+            lines_clip[((c1 - min_c, r1 - min_r), (c2 - min_c, r2 - min_r))] = \
+                self._copy_item(item)
+
+        comments_clip = []
+        for _, c in self._iter_comments_in_rect(min_c, min_r, max_c, max_r):
+            c1, r1, c2, r2 = c["rect"]
+            comments_clip.append({
+                "text": c["text"],
+                "color": c.get("color", COMMENT_DEFAULT_COLOR),
+                "rect": (c1 - min_c, r1 - min_r, c2 - min_c, r2 - min_r),
+            })
+
+        self.clipboard = {
+            "cells": cells_clip,
+            "lines": lines_clip,
+            "comments": comments_clip,
+        }
 
     def cut_selection(self, event=None):
         if self.floating_data is not None or self.floating_lines is not None:
@@ -2163,10 +2275,11 @@ class GridApp:
         if not self.selection:
             return
         self.copy_selection()
+        
         min_c, min_r, max_c, max_r = self.selection
-        has_elements, has_lines = self._has_content_in_selection(
+        has_elements, has_lines, has_comments = self._has_content_in_selection(
             min_c, min_r, max_c, max_r)
-        if has_elements or has_lines:
+        if has_elements or has_lines or has_comments:
             self.save_state()
             self._floating_state_saved = True
             self._lift_selection_to_floating(min_c, min_r, max_c, max_r)
@@ -2174,25 +2287,24 @@ class GridApp:
             self.request_redraw()
 
     def paste_selection(self, event=None):
-        # FIX: не вставляем пустой буфер
         if not self.clipboard:
             return
-        if not self.clipboard.get("cells") and not self.clipboard.get("lines"):
+        cells = self.clipboard.get("cells", {})
+        lines = self.clipboard.get("lines", {})
+        comments = self.clipboard.get("comments", [])
+        if not cells and not lines and not comments:
             return
         self.commit_floating()
-        self.floating_data = {
-            k: self._with_order(v)
-            for k, v in self.clipboard.get("cells", {}).items()}
-        self.floating_lines = {
-            k: self._with_order(v)
-            for k, v in self.clipboard.get("lines", {}).items()}
+        self.floating_data = {k: self._with_order(v) for k, v in cells.items()}
+        self.floating_lines = {k: self._with_order(v) for k, v in lines.items()}
+        self.floating_comments = [dict(c) for c in comments]
         self.floating_offset = (self.mouse_col, self.mouse_row)
         self._floating_state_saved = False
         self.mark_dirty()
         self.request_redraw()
 
     def delete_selection(self, event=None):
-        if self.floating_data is not None or self.floating_lines is not None:
+        if self._has_floating():
             self.save_state()
             self._clear_selection_and_floating()
             self.mark_dirty()
@@ -2200,10 +2312,9 @@ class GridApp:
             return
         if not self.selection:
             return
-        min_c, min_r, max_c, max_r = self.selection
-        has_elements, has_lines = self._has_content_in_selection(
+        has_elements, has_lines, has_comments = self._has_content_in_selection(
             min_c, min_r, max_c, max_r)
-        if has_elements or has_lines:
+        if has_elements or has_lines or has_comments:
             self.save_state()
             self._delete_selection_content(min_c, min_r, max_c, max_r)
             self._clear_selection_and_floating()
