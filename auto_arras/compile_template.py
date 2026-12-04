@@ -98,12 +98,21 @@ def cm(wtype):
 def gwd(l, index, default='None'):
     return l[index] if index < len(l) else default
 
-def instant(cmd):
+def _instant1():
     try:
         cmd["flags"].append("instant")
     except KeyError:
         cmd["flags"] = ["instant"]
     return cmd
+def instant(cmd):
+
+    if isinstance(cmd, dict):
+        return _instant1(cmd)
+    if isinstance(cmd, list):
+        rs = []
+        for i in cmd:
+            rs.append(_instant1(i))
+        return rs
 
 
 def get_micro_instructions(instruction) -> list[str]:
@@ -216,7 +225,9 @@ def get_micro_instructions(instruction) -> list[str]:
                     tier = int(tier)
             print([klass, size, tier], cur_polygon)
             if [klass, size, tier] != cur_polygon:
+                
                 if klass != 'None':
+                    res.append(instant(tap('KeyW')))
                     res.append(press('KeyZ'))
                     res.append(move(*polygon_class_move(klass), o=cur_pos))
                     res.append(release('KeyZ'))
@@ -224,6 +235,7 @@ def get_micro_instructions(instruction) -> list[str]:
                 if size != 'None':
                     if klass != 'None':
                         res.append(move(x, y, w=True))
+                    res.append(instant(tap('KeyW')))
                     res.append(press('KeyZ'))
                     res.append(move(*polygon_size_move(size), o=cur_pos))
                     res.append(release('KeyZ'))
@@ -231,6 +243,7 @@ def get_micro_instructions(instruction) -> list[str]:
                 if tier != 'None':
                     if size != 'None':
                         res.append(move(x, y, w=True))
+                    res.append(instant(tap('KeyW')))
                     res.append(press('KeyZ'))
                     res.append(move(*polygon_tier_move(tier), o=cur_pos))
                     res.append(release('KeyZ'))
