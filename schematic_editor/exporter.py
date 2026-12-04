@@ -16,7 +16,10 @@ def export(exported_layers):
     ret = []
     for idx, layer in enumerate(exported_layers):
         ret.append(f":layer {idx}")
-        for pos, data in layer['data'].items():
+        for pos, data in sorted(
+            layer['data'].items(),
+            key=lambda kv: kv[1].get("_order", 0)
+        ):
             tool = data['tool']
             props = data['props']
             group = EDITOR_TOOL_TO_GROUP.get(tool)
@@ -65,7 +68,10 @@ def export(exported_layers):
             if props.get("TEAM") == '1':
                 ret.append("team")
 
-        for poses, data in layer.get('lines', {}).items():
+        for poses, data in sorted(
+            layer.get('lines', {}).items(),
+            key=lambda kv: kv[1].get("_order", 0)
+        ):
             tool = data['tool']
             group = EDITOR_TOOL_TO_GROUP.get(tool)
             tool_id = EDITOR_TOOL_TO_ID.get(tool)

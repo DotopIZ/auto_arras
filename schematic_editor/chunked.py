@@ -62,7 +62,9 @@ class ChunkedLayerData(_ChunkIndexBase):
         return ((key[0] // cs, key[1] // cs),)
 
     def cells_in_view(self, min_col, max_col, min_row, max_row):
-        for key in self._iter_chunk_keys(min_col, max_col, min_row, max_row):
+        keys = list(self._iter_chunk_keys(min_col, max_col, min_row, max_row))
+        keys.sort(key=lambda k: self[k].get("_order", 0))
+        for key in keys:
             yield key, self[key]
 
 
@@ -79,11 +81,17 @@ class ChunkedLayerLines(_ChunkIndexBase):
                 for cy in range(min_r // cs, max_r // cs + 1))
 
     def lines_in_view(self, min_col, max_col, min_row, max_row):
+        keys = list(self._iter_chunk_keys(min_col, max_col, min_row, max_row))
+        # Уникализируем (линия живёт в нескольких чанках) и сортируем
         seen = set()
-        for key in self._iter_chunk_keys(min_col, max_col, min_row, max_row):
+        unique = []
+        for key in keys:
             if key in seen:
                 continue
             seen.add(key)
+            unique.append(key)
+        unique.sort(key=lambda k: self[k].get("_order", 0))
+        for key in unique:
             yield key, self[key]
 
     def lines_at_cell(self, c, r):

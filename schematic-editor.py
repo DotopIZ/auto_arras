@@ -15,6 +15,9 @@ from schematic_editor.ui_helpers import rgba_list_to_hex, get_contrast_color, sa
 from schematic_editor.paste_dialog import PasteDialog
 from auto_arras.compile_template import compile
 
+COMMENT_TOOL_NAME = "COMMENT"
+COMMENT_DEFAULT_COLOR = "#f39c12"
+
 
 class GridApp:
     CAMERA_SPEED = 1500.0
@@ -226,6 +229,197 @@ class GridApp:
                 if key[0] == loc or key[1] == loc:
                     yield key
 
+    # ============================================================
+    #  Комментарии
+    # ============================================================
+
+    def _find_comment_at(self, col, row, all_layers=False):
+        """Возвращает (layer, index, comment) или (None, None, None).
+
+        all_layers=False — только активный слой (для клика/редактирования);
+        all_layers=True  — все видимые слои (для превью в статус-баре).
+        """
+        if all_layers:
+            layers = [l for l in reversed(self.layers) if l["visible"]]
+        else:
+            layers = [self.layers[self.active_layer_idx]]
+        for layer in layers:
+            comments = layer.get("comments", [])
+            for i in range(len(comments) - 1, -1, -1):
+                c1, r1, c2, r2 = comments[i]["rect"]
+                if c1 <= col <= c2 and r1 <= row <= r2:
+                    return layer, i, comments[i]
+        return None, None, None
+
+    def _add_comment(self, rect, text, color=COMMENT_DEFAULT_COLOR):
+        self.save_state()
+        layer = self.layers[self.active_layer_idx]
+        layer.setdefault("comments", []).append({
+            "text": text,
+            "rect": tuple(rect),
+            "color": color,
+        })
+        self.mark_dirty()
+        self.request_redraw()
+
+    def _edit_comment(self, layer, idx):
+        comment = layer["comments"][idx]
+        current_color = comment.get("color", COMMENT_DEFAULT_COLOR)
+        result = self._ask_comment_text(
+            comment["text"], current_color, has_delete=True)
+        if result is None:
+            return
+
+        new_text, new_color = result
+        if new_text == "__DELETE__":
+            self.save_state()
+            del layer["comments"][idx]
+        else:
+            text_changed = new_text != comment["text"]
+            color_changed = new_color != current_color
+            if not text_changed and not color_changed:
+                return
+            self.save_state()
+            comment["text"] = new_text
+            comment["color"] = new_color
+
+        self.mark_dirty()
+        self.request_redraw()
+
+    def _ask_comment_text(self, initial="", initial_color=COMMENT_DEFAULT_COLOR,
+                          has_delete=False):
+        """Диалог ввода/редактирования. Возвращает (text, color), None или ('__DELETE__', None)."""
+        win = tk.Toplevel(self.root)
+        win.title(self.t("comment_dialog_title"))
+        win.transient(self.root)
+        win.grab_set()
+
+        result = {"value": None, "color": initial_color, "cancelled": False}
+
+        tk.Label(win, text=self.t("comment_label"), anchor="w").pack(
+            padx=10, pady=(10, 2), fill=tk.X)
+        txt = tk.Text(win, wrap=tk.WORD, width=50, height=8)
+        txt.pack(padx=10, pady=4, fill=tk.BOTH, expand=True)
+        txt.insert("1.0", initial)
+        txt.focus_set()
+
+        # --- строка выбора цвета ---
+        color_row = tk.Frame(win)
+        color_row.pack(padx=10, pady=(2, 4), fill=tk.X)
+        tk.Label(color_row, text=self.t("comment_label_color"),
+                 anchor="w").pack(side=tk.LEFT)
+
+        def _update_color_btn():
+            color_btn.config(bg=result["color"],
+                             activebackground=result["color"])
+
+        def _pick_color():
+            from tkinter import colorchooser
+            chosen = colorchooser.askcolor(
+                color=result["color"], parent=win,
+                title=self.t("comment_color_title"))
+            if chosen and chosen[1]:
+                result["color"] = chosen[1]
+                _update_color_btn()
+
+        color_btn = tk.Button(
+            color_row, width=6, relief=tk.RAISED,
+            bg=initial_color, activebackground=initial_color,
+            text="  ", command=_pick_color)
+        color_btn.pack(side=tk.LEFT, padx=(8, 0))
+
+        btn_frame = tk.Frame(win)
+        btn_frame.pack(padx=10, pady=(4, 10), fill=tk.X)
+
+        def on_ok():
+            result["value"] = txt.get("1.0", "end-1c")
+            win.destroy()
+
+        def on_cancel():
+            result["cancelled"] = True
+            win.destroy()
+
+        def on_delete():
+            result["value"] = "__DELETE__"
+            win.destroy()
+
+        if has_delete:
+            tk.Button(btn_frame, text=self.t("comment_btn_delete"), fg="red",
+                      command=on_delete).pack(side=tk.LEFT)
+        tk.Button(btn_frame, text=self.t("comment_btn_cancel"),
+                  command=on_cancel).pack(side=tk.RIGHT, padx=(4, 0))
+        tk.Button(btn_frame, text=self.t("comment_btn_ok"),
+                  command=on_ok).pack(side=tk.RIGHT)
+
+        win.bind("<Escape>", lambda e: on_cancel())
+        win.wait_window()
+
+        if result["cancelled"]:
+            return None
+        return result["value"], result["color"]
+
+    def _draw_comments(self):
+        """Рисует комментарии: полупрозрачная заливка + рамка + сам текст."""
+        if self.cell_size < 3:
+            return
+
+        for layer in self.layers:
+            if not layer["visible"]:
+                continue
+            for comment in layer.get("comments", []):
+                c1, r1, c2, r2 = comment["rect"]
+                x1 = c1 * self.cell_size - self.cam_x
+                y1 = r1 * self.cell_size - self.cam_y
+                x2 = (c2 + 1) * self.cell_size - self.cam_x
+                y2 = (r2 + 1) * self.cell_size - self.cam_y
+                if x2 < 0 or y2 < 0 or x1 > self.view_width or y1 > self.view_height:
+                    continue
+
+                color = comment.get("color", COMMENT_DEFAULT_COLOR)
+
+                # Полупрозрачная заливка через stipple (tkinter не знает alpha)
+                self.canvas.create_rectangle(
+                    x1, y1, x2, y2,
+                    fill=color, outline="",
+                    stipple="gray50",
+                    tags="comment")
+                # Пунктирная рамка
+                self.canvas.create_rectangle(
+                    x1, y1, x2, y2,
+                    outline=color, width=2, dash=(4, 3),
+                    tags="comment")
+
+                text = (comment.get("text") or "").strip()
+                if not text:
+                    continue
+
+                # Размер шрифта растёт с зумом, но ограничен разумными рамками
+                font_size = max(8, min(14, int(self.cell_size * 0.4)))
+                padding = max(2, int(self.cell_size * 0.15))
+                avail_w = x2 - x1 - 2 * padding
+                avail_h = y2 - y1 - 2 * padding
+                if avail_w < font_size or avail_h < font_size + 2:
+                    continue
+
+                # Обрезаем хвост, чтобы текст не вылезал за область
+                # (tkinter умеет только wrap, но не clip)
+                chars_per_line = max(1, int(avail_w / (font_size * 0.55)))
+                max_lines = max(1, int(avail_h / (font_size + 2)))
+                max_chars = chars_per_line * max_lines
+                display = text
+                if len(display) > max_chars:
+                    display = display[:max(0, max_chars - 1)].rstrip() + "…"
+
+                text_color = get_contrast_color(color)
+                self.canvas.create_text(
+                    x1 + padding, y1 + padding,
+                    text=display,
+                    anchor="nw",
+                    fill=text_color,
+                    font=("Arial", font_size),
+                    width=avail_w,
+                    tags="comment")
+
     # ---------- вспомогательные операции над выделением ----------
 
     def _lift_selection_to_floating(self, min_c, min_r, max_c, max_r):
@@ -234,9 +428,7 @@ class GridApp:
 
         cell_keys = []
         for (c, r), item in self._iter_cells_in_rect(min_c, min_r, max_c, max_r):
-            self.floating_data[(c - min_c, r - min_r)] = {
-                "tool": item["tool"], "props": item["props"].copy()
-            }
+            self.floating_data[(c - min_c, r - min_r)] = self._copy_item(item)
             cell_keys.append((c, r))
         for key in cell_keys:
             del self.grid_data[key]
@@ -244,9 +436,9 @@ class GridApp:
         line_keys = []
         for key, item in self._iter_lines_in_rect(min_c, min_r, max_c, max_r):
             (c1, r1), (c2, r2) = key
-            self.floating_lines[((c1 - min_c, r1 - min_r), (c2 - min_c, r2 - min_r))] = {
-                "tool": item["tool"], "props": item["props"].copy()
-            }
+            self.floating_lines[
+                ((c1 - min_c, r1 - min_r), (c2 - min_c, r2 - min_r))
+            ] = self._copy_item(item)
             line_keys.append(key)
         for key in line_keys:
             del self.grid_lines[key]
@@ -281,6 +473,10 @@ class GridApp:
         for group_content in self.grouped_tools.values():
             for name, data in group_content.items():
                 self.tools[name] = data
+        if COMMENT_TOOL_NAME not in self.tools:
+            entry = [COMMENT_DEFAULT_COLOR, []]
+            self.tools[COMMENT_TOOL_NAME] = entry
+            self.grouped_tools.setdefault("COMMENTS", {})[COMMENT_TOOL_NAME] = entry
 
     def _highlight_tool(self, name):
         for n, b in self.tool_buttons.items():
@@ -604,6 +800,11 @@ class GridApp:
                     "lines": {f"{c1},{r1};{c2},{r2}": v
                               for ((c1, r1), (c2, r2)), v
                               in l.get("lines", {}).items()},
+                    "comments": [
+                        {"text": c["text"], "rect": list(c["rect"]),
+                         "color": c.get("color", COMMENT_DEFAULT_COLOR)}
+                        for c in l.get("comments", [])
+                    ],
                 } for l in self.layers
             ]
         }
@@ -633,20 +834,47 @@ class GridApp:
             if "layers" in data_loaded:
                 for l_data in data_loaded["layers"]:
                     cells = {}
+                    order_counter = 0
                     for key_str, item in l_data.get("cells", {}).items():
                         c_str, r_str = key_str.split(",")
-                        cells[(int(c_str), int(r_str))] = item
-                    lines = {}
+                        loc = (int(c_str), int(r_str))
+                        item = dict(item)
+                        if "_order" not in item:
+                            item["_order"] = order_counter
+                            order_counter += 1
+                        else:
+                            o = item["_order"]
+                            if isinstance(o, int) and o >= order_counter:
+                                order_counter = o + 1
+                        cells[loc] = item
                     for key_str, item in l_data.get("lines", {}).items():
                         p1, p2 = key_str.split(";")
                         c1, r1 = map(int, p1.split(","))
                         c2, r2 = map(int, p2.split(","))
+                        item = dict(item)
+                        if "_order" not in item:
+                            item["_order"] = order_counter
+                            order_counter += 1
+                        else:
+                            o = item["_order"]
+                            if isinstance(o, int) and o >= order_counter:
+                                order_counter = o + 1
                         lines[((c1, r1), (c2, r2))] = item
+                    comments = []
+                    for c in l_data.get("comments", []):
+                        rect = tuple(c.get("rect", (0, 0, 0, 0)))
+                        comments.append({
+                            "text": c.get("text", ""),
+                            "rect": rect,
+                            "color": c.get("color", COMMENT_DEFAULT_COLOR),
+                        })
                     new_layers.append({
                         "name": l_data.get("name", "Слой"),
                         "visible": l_data.get("visible", True),
                         "data": ChunkedLayerData(cells),
                         "lines": ChunkedLayerLines(lines),
+                        "comments": comments,
+                        "_order_counter": order_counter,
                     })
 
             self.save_state()
@@ -680,23 +908,37 @@ class GridApp:
             {
                 "name": l["name"],
                 "visible": l["visible"],
-                "data": {loc: {"tool": d["tool"], "props": d["props"].copy()}
+                "data": {loc: self._copy_item(d)
                          for loc, d in l["data"].items()},
-                "lines": {k: {"tool": v["tool"], "props": v["props"].copy()}
+                "lines": {k: self._copy_item(v)
                           for k, v in l.get("lines", {}).items()},
+                "comments": [dict(c) for c in l.get("comments", [])],
+                "_order_counter": l.get("_order_counter", 0),
             } for l in self.layers
         ]
 
     def _deserialize_layer(self, l):
+        data_items = {loc: self._copy_item(d) for loc, d in l["data"].items()}
+        lines_items = {k: self._copy_item(v)
+                       for k, v in l.get("lines", {}).items()}
+
+        max_order = -1
+        for it in data_items.values():
+            o = it.get("_order", -1)
+            if o > max_order:
+                max_order = o
+        for it in lines_items.values():
+            o = it.get("_order", -1)
+            if o > max_order:
+                max_order = o
+
         return {
             "name": l["name"],
             "visible": l["visible"],
-            "data": ChunkedLayerData(
-                {loc: {"tool": d["tool"], "props": d["props"].copy()}
-                 for loc, d in l["data"].items()}),
-            "lines": ChunkedLayerLines(
-                {k: {"tool": v["tool"], "props": v["props"].copy()}
-                 for k, v in l.get("lines", {}).items()}),
+            "data": ChunkedLayerData(data_items),
+            "lines": ChunkedLayerLines(lines_items),
+            "comments": [dict(c) for c in l.get("comments", [])],
+            "_order_counter": l.get("_order_counter", max_order + 1),
         }
 
     def save_state(self):
@@ -754,7 +996,31 @@ class GridApp:
             "visible": True,
             "data": ChunkedLayerData(),
             "lines": ChunkedLayerLines(),
+            "comments": [],
+            "_order_counter": 0,
         }
+
+    @staticmethod
+    def _copy_item(item):
+        """Глубокая копия клетки/линии с сохранением _order."""
+        result = {"tool": item["tool"], "props": item["props"].copy()}
+        if "_order" in item:
+            result["_order"] = item["_order"]
+        return result
+
+    def _with_order(self, item, layer=None):
+        """Копия item с гарантированным _order (старый — если был, иначе новый)."""
+        result = self._copy_item(item)
+        if "_order" not in result:
+            result["_order"] = self._next_order(layer)
+        return result
+
+    def _next_order(self, layer=None):
+        if layer is None:
+            layer = self.layers[self.active_layer_idx]
+        n = layer.get("_order_counter", 0)
+        layer["_order_counter"] = n + 1
+        return n
 
     def add_layer(self):
         self.commit_floating()
@@ -1220,6 +1486,8 @@ class GridApp:
                     y2 = r2 * self.cell_size - self.cam_y + self.cell_size / 2
                     self._draw_line(x1, y1, x2, y2, item, False, 0)
 
+        self._draw_comments()
+
         if start_col <= 0 < end_col and start_row <= 0 < end_row:
             ox1 = -self.cam_x
             oy1 = -self.cam_y
@@ -1419,7 +1687,17 @@ class GridApp:
         self.mouse_col, self.mouse_row = self._event_to_cell(event)
         self.mouse_x = event.x
         self.mouse_y = event.y
-        self._update_status()
+
+        _, idx, comment = self._find_comment_at(
+            self.mouse_col, self.mouse_row, all_layers=True)
+        if idx is not None:
+            preview = comment["text"].replace("\n", " ").strip()
+            if len(preview) > 100:
+                preview = preview[:100] + "…"
+            self.status_bar.config(
+                text=f"💬 {preview}  |  ({self.mouse_col}, {self.mouse_row})")
+        else:
+            self._update_status()
 
         if (self.floating_data is not None or self.floating_lines is not None) \
                 and not self.is_moving_selection:
@@ -1457,6 +1735,14 @@ class GridApp:
             return
 
         col, row = self._event_to_cell(event)
+
+        if self.current_value == COMMENT_TOOL_NAME:
+            self.commit_floating()
+            self.sel_start = (col, row)
+            self.sel_end = (col, row)
+            self.selection = (col, row, col, row)
+            self.update_selection_rect_visual()
+            return
 
         if self.floating_data is not None or self.floating_lines is not None:
             if self.is_click_on_selection(col, row):
@@ -1499,6 +1785,10 @@ class GridApp:
         if (event.state & 0x0001) or (event.state & 0x0004) or (event.state & 0x0008):
             return
 
+        if self.current_value == COMMENT_TOOL_NAME and self.sel_start is not None:
+            self.update_selection(event)
+            return
+
         if self.line_start is not None:
             self.canvas.delete("temp_line")
             c1, r1 = self.line_start
@@ -1528,6 +1818,31 @@ class GridApp:
             self._space_panning = False
             return
 
+        if self.current_value == COMMENT_TOOL_NAME and self.sel_start is not None:
+            col, row = self._event_to_cell(event)
+            c1, r1 = self.sel_start
+            min_c, min_r = min(c1, col), min(r1, row)
+            max_c, max_r = max(c1, col), max(r1, row)
+            self.sel_start = None
+            self.sel_end = None
+            self.deselect_all()
+
+            # Одиночный клик по существующему комментарию → редактирование
+            if min_c == max_c and min_r == max_r:
+                layer, idx, _ = self._find_comment_at(min_c, min_r)
+                if idx is not None:
+                    self._edit_comment(layer, idx)
+                    return
+
+            result = self._ask_comment_text(
+                "", COMMENT_DEFAULT_COLOR, has_delete=False)
+            if result is not None:
+                text, color = result
+                if text and text.strip():
+                    self._add_comment(
+                        (min_c, min_r, max_c, max_r), text, color)
+            return
+
         if self.line_start is not None:
             self.canvas.delete("temp_line")
             col, row = self._event_to_cell(event)
@@ -1536,7 +1851,10 @@ class GridApp:
                 props = {p: self.tool_prop_values[self.current_value].get(p, "0")
                          for p in self.current_props_list}
                 self.grid_lines[(self.line_start, (col, row))] = {
-                    "tool": self.current_value, "props": props}
+                    "tool": self.current_value,
+                    "props": props,
+                    "_order": self._next_order(),
+                }
                 self.mark_dirty()
                 self.request_redraw()
             self.line_start = None
@@ -1548,6 +1866,15 @@ class GridApp:
     def on_right_click(self, event):
         col, row = self._event_to_cell(event)
         loc = (col, row)
+
+        if self.current_value == COMMENT_TOOL_NAME:
+            layer, idx, _ = self._find_comment_at(col, row)
+            if idx is not None:
+                self.save_state()
+                del layer["comments"][idx]
+                self.mark_dirty()
+                self.request_redraw()
+                return
 
         # FIX: O(1) поиск линий через чанк вместо O(n)
         has_lines = next(self._lines_touching_cell(loc), None) is not None
@@ -1588,19 +1915,38 @@ class GridApp:
             self.request_redraw()
 
     def _apply_paint(self, event):
-        """Ставит клетку. Первое изменение за штрих сохраняет снапшот."""
         col, row = self._event_to_cell(event)
         loc = (col, row)
         props_snapshot = {p: self.tool_prop_values[self.current_value].get(p, "0")
                           for p in self.current_props_list}
-        new_item = {"tool": self.current_value, "props": props_snapshot}
-        if self.grid_data.get(loc) != new_item:
-            if not self._stroke_saved:
-                self.save_state()
-                self._stroke_saved = True
-            self.grid_data[loc] = new_item
-            self.mark_dirty()
-            self.request_redraw()
+
+        existing = self.grid_data.get(loc)
+
+        # Нет изменений: та же клетка, тот же инструмент и props
+        if (existing is not None
+                and existing.get("tool") == self.current_value
+                and existing.get("props") == props_snapshot):
+            return
+
+        if existing is not None:
+            order = existing.get("_order")
+        else:
+            order = None
+        if order is None:
+            order = self._next_order()
+
+        new_item = {
+            "tool": self.current_value,
+            "props": props_snapshot,
+            "_order": order,
+        }
+
+        if not self._stroke_saved:
+            self.save_state()
+            self._stroke_saved = True
+        self.grid_data[loc] = new_item
+        self.mark_dirty()
+        self.request_redraw()
 
     def start_pan(self, event):
         self.commit_floating()
@@ -1652,15 +1998,6 @@ class GridApp:
         has_data = bool(self.floating_data)
         has_lines = bool(self.floating_lines)
 
-        if not has_data and not has_lines:
-            if self.floating_data is not None or self.floating_lines is not None:
-                self.floating_data = None
-                self.floating_lines = None
-                self._floating_state_saved = False
-                self._clear_selection_and_floating()
-                self.request_redraw()
-            return
-
         if not self._floating_state_saved:
             self.save_state()
 
@@ -1668,8 +2005,7 @@ class GridApp:
             for (rel_c, rel_r), item in self.floating_data.items():
                 abs_c = self.floating_offset[0] + rel_c
                 abs_r = self.floating_offset[1] + rel_r
-                self.grid_data[(abs_c, abs_r)] = {
-                    "tool": item["tool"], "props": item["props"].copy()}
+                self.grid_data[(abs_c, abs_r)] = self._copy_item(item)
 
         if has_lines:
             for (rel_start, rel_end), item in self.floating_lines.items():
@@ -1677,8 +2013,7 @@ class GridApp:
                              self.floating_offset[1] + rel_start[1])
                 abs_end = (self.floating_offset[0] + rel_end[0],
                            self.floating_offset[1] + rel_end[1])
-                self.grid_lines[(abs_start, abs_end)] = {
-                    "tool": item["tool"], "props": item["props"].copy()}
+                self.grid_lines[(abs_start, abs_end)] = self._copy_item(item)
 
         self._floating_state_saved = False
         self.mark_dirty()
@@ -1701,6 +2036,8 @@ class GridApp:
             self.sel_rect_id = None
 
     def start_selection(self, event):
+        if self.current_value == COMMENT_TOOL_NAME:
+            return
         self.commit_floating()
         col, row = self._event_to_cell(event)
         self.sel_start = (col, row)
@@ -1768,6 +2105,11 @@ class GridApp:
                 self.sel_rect_id = None
 
     def cancel_action(self, event=None):
+        if self.current_value == COMMENT_TOOL_NAME and self.sel_start is not None:
+            self.sel_start = None
+            self.sel_end = None
+            self.deselect_all()
+            return
         if self.line_start is not None:
             self.line_start = None
             self.canvas.delete("temp_line")
@@ -1838,10 +2180,12 @@ class GridApp:
         if not self.clipboard.get("cells") and not self.clipboard.get("lines"):
             return
         self.commit_floating()
-        self.floating_data = {k: {"tool": v["tool"], "props": v["props"].copy()}
-                              for k, v in self.clipboard.get("cells", {}).items()}
-        self.floating_lines = {k: {"tool": v["tool"], "props": v["props"].copy()}
-                               for k, v in self.clipboard.get("lines", {}).items()}
+        self.floating_data = {
+            k: self._with_order(v)
+            for k, v in self.clipboard.get("cells", {}).items()}
+        self.floating_lines = {
+            k: self._with_order(v)
+            for k, v in self.clipboard.get("lines", {}).items()}
         self.floating_offset = (self.mouse_col, self.mouse_row)
         self._floating_state_saved = False
         self.mark_dirty()
@@ -1906,6 +2250,8 @@ if __name__ == "__main__":
             if group == "WALLS" and "SIZE" not in props[0]:
                 props[0].append("SIZE")
             tools[name] = [rgba_list_to_hex(col), *props]
+
+
 
     app = GridApp(root, tools=my_custom_tools)
 

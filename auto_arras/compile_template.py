@@ -208,26 +208,29 @@ def get_micro_instructions(instruction) -> list[str]:
                 res.append(move(x, y, w=True))
             if place == '1':
                 res.extend([press('KeyF'), release('KeyF')])
-            ch = klass != 'None' or size != 'None' or tier != 'None'
-            if klass != 'None':
-                klass = int(klass)
-                res.append(press('KeyZ'))
-                res.append(move(*polygon_class_move(klass), o=cur_pos))
-                res.append(release('KeyZ'))
-            if size != 'None':
-                size = int(size)
+            if [klass, size, tier] != cur_polygon:
                 if klass != 'None':
-                    res.append(move(x, y, w=True))
-                res.append(press('KeyZ'))
-                res.append(move(*polygon_size_move(size), o=cur_pos))
-                res.append(release('KeyZ'))
-            if tier != 'None':
-                tier = int(tier)
+                    klass = int(klass)
+                    res.append(press('KeyZ'))
+                    res.append(move(*polygon_class_move(klass), o=cur_pos))
+                    res.append(release('KeyZ'))
+                    cur_polygon[0] = klass
                 if size != 'None':
-                    res.append(move(x, y, w=True))
-                res.append(press('KeyZ'))
-                res.append(move(*polygon_tier_move(tier), o=cur_pos))
-                res.append(release('KeyZ'))
+                    size = int(size)
+                    if klass != 'None':
+                        res.append(move(x, y, w=True))
+                    res.append(press('KeyZ'))
+                    res.append(move(*polygon_size_move(size), o=cur_pos))
+                    res.append(release('KeyZ'))
+                    cur_polygon[1] = size
+                if tier != 'None':
+                    tier = int(tier)
+                    if size != 'None':
+                        res.append(move(x, y, w=True))
+                    res.append(press('KeyZ'))
+                    res.append(move(*polygon_tier_move(tier), o=cur_pos))
+                    res.append(release('KeyZ'))
+                    cur_polygon[2] = tier
             #print(f'{place=} {x=}, {y=}, {klass=} {tier=} {size=}')
         case 'jjoint':
             unit = btr_tkns.get('unit', 'None')

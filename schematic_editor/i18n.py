@@ -126,6 +126,13 @@ TRANSLATIONS = {
         "paste_err_file_not_found": "Файл не найден: {}",
         "paste_err_read_file": "Не удалось прочитать файл: {}",
         "paste_err_empty": "Шаблон пуст.",
+        "comment_dialog_title": "Комментарий",
+        "comment_label": "Текст комментария:",
+        "comment_btn_ok": "OK",
+        "comment_btn_cancel": "Отмена",
+        "comment_btn_delete": "Удалить",
+        "comment_label_color": "Цвет:",
+        "comment_color_title": "Цвет комментария",
     },
     "en": {
         "app_title": "Arras.io schematic editor",
@@ -251,6 +258,13 @@ TRANSLATIONS = {
         "paste_err_file_not_found": "File not found: {}",
         "paste_err_read_file": "Failed to read file: {}",
         "paste_err_empty": "Template is empty.",
+        "comment_dialog_title": "Comment",
+        "comment_label": "Comment text:",
+        "comment_btn_ok": "OK",
+        "comment_btn_cancel": "Cancel",
+        "comment_btn_delete": "Delete",
+        "comment_label_color": "Color:",
+        "comment_color_title": "Comment color",
     },
 }
 
