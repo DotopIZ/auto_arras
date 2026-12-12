@@ -2,6 +2,7 @@ import typer
 import json
 from pathlib import Path
 from math import pi, sin, cos
+import os
 from .config import TANK_FOV, WALLS_COLOR_COUNT, WALLS_TYPE_COUNT, JOINTS_TYPE_COUNT, POLYGON_SIZE_COUNT, POLYGON_TIER_COUNT, POLYGON_TYPE_COUNT, POLYGON_SIZE_MOVE_OFFSET, POLYGON_TIER_MOVE_OFFSET, POLYGON_TYPE_MOVE_OFFSET
 
 
@@ -16,7 +17,7 @@ type_ch_len = 60
 anchor = [-1, -1]
 
 @app.command()
-def compile(template: Path, save_path: Path, wwall_size: float = 60, aanchor: tuple[int, int] = (-1, -1)):
+def compile(template: Path, save_path: Path | None = None, wwall_size: float = 60, aanchor: tuple[int, int] = (-1, -1)):
     "Compiles from txt template for auto_arras to json schematic for arras_paste"
     global wall_size, anchor
     wall_size = wwall_size
@@ -26,11 +27,15 @@ def compile(template: Path, save_path: Path, wwall_size: float = 60, aanchor: tu
         with open(template, 'r') as f:
             c = f.read()
             compiled = compile_template(c)
+            if save_path is None:
+                save_path = os.path.splitext(template)[0] + '_4script.json'
     except OSError:
         compiled = compile_template(template)
     except FileNotFoundError:
         compiled = compile_template(template)
     with open(save_path, "w") as f:
+        if save_path is None:
+            save_path = 'template4script.json'
         json.dump(compiled, f, indent=4)
     print("Done.")
     

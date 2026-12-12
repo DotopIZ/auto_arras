@@ -3,6 +3,7 @@
 template.txt
 /images
 /templates
+*.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
